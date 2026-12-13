@@ -15,6 +15,7 @@ from sensor_msgs.msg import Imu
 from nav_msgs.msg import Odometry
 from builtin_interfaces.msg import Time
 from livox_ros_driver2.msg import CustomMsg, CustomPoint
+from sensor_msgs.msg import PointCloud2, PointField
 
 G = 9.81
 T0 = 1.6e9                      # fake lidar-clock epoch (2020)
@@ -88,7 +89,10 @@ class Sim(Node):
     def __init__(self, out):
         super().__init__('lio_sim')
         self.pub_imu = self.create_publisher(Imu, '/fc_imu', QoSProfile(depth=2000))
-        self.pub_lid = self.create_publisher(CustomMsg, '/livox/lidar', 20)
+        # LIDAR_FMT=pc2 (default): PointCloud2 as published by kumarwzx/livox_ros_driver2 (lidar_type 5)
+        # LIDAR_FMT=custom: livox CustomMsg (lidar_type 1)
+        self.pc2 = os.environ.get('LIDAR_FMT', 'pc2') == 'pc2'
+        self.pub_lid = self.create_publisher(PointCloud2 if self.pc2 else CustomMsg, '/livox/lidar', 20)
         self.odom = []
         self.create_subscription(Odometry, '/Odometry', self.cb, 200)
         self.out = out
@@ -134,6 +138,23 @@ class Sim(Node):
             toff[idx] = s * 1e-3 + 5e-4
         rng_all += rng.normal(0, 0.01, N_PTS)
         xyz = dirs * rng_all[:, None]
+        if self.pc2:   # packed 22-byte points: x y z intensity (f4), tag line (u1), offset_time (u4, ns)
+            dt = np.dtype({'names': ['x', 'y', 'z', 'intensity', 'tag', 'line', 'offset_time'],
+                           'formats': ['<f4', '<f4', '<f4', '<f4', 'u1', 'u1', '<u4'],
+                           'offsets': [0, 4, 8, 12, 16, 17, 18], 'itemsize': 22})
+            a = np.zeros(N_PTS, dt)
+            a['x'], a['y'], a['z'] = xyz[:, 0], xyz[:, 1], xyz[:, 2]
+            a['intensity'] = 100.0; a['tag'] = 0x10; a['line'] = np.arange(N_PTS) % 4
+            a['offset_time'] = np.round(toff * 1e9).astype(np.uint32)
+            pc = PointCloud2(); pc.header = msg.header; pc.height = 1; pc.width = N_PTS
+            F = PointField
+            pc.fields = [F(name='x', offset=0, datatype=F.FLOAT32, count=1), F(name='y', offset=4, datatype=F.FLOAT32, count=1),
+                         F(name='z', offset=8, datatype=F.FLOAT32, count=1), F(name='intensity', offset=12, datatype=F.FLOAT32, count=1),
+                         F(name='tag', offset=16, datatype=F.UINT8, count=1), F(name='line', offset=17, datatype=F.UINT8, count=1),
+                         F(name='offset_time', offset=18, datatype=F.UINT32, count=1)]
+            pc.point_step = 22; pc.row_step = 22 * N_PTS; pc.is_dense = True; pc.is_bigendian = False
+            pc.data = a.tobytes()
+            return pc
         for i in range(N_PTS):
             cp = CustomPoint()
             cp.offset_time = int(toff[i] * 1e9)

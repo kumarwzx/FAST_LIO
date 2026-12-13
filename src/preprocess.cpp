@@ -3,6 +3,8 @@
 #include <pcl/common/common.h>
 
 #include <cmath>
+#include <cstring>
+#include <algorithm>
 
 #define RETURN0 0x00
 #define RETURN0AND1 0x10
@@ -81,6 +83,10 @@ void Preprocess::process(const sensor_msgs::msg::PointCloud2::UniquePtr &msg, Po
 
     case VELO16:
       velodyne_handler(msg);
+      break;
+
+    case LIVOX_PC2:
+      livox_pc2_handler(msg);
       break;
 
     case MID360:
@@ -1076,4 +1082,81 @@ bool Preprocess::edge_jump_judge(const PointCloudXYZI& pl, vector<orgtype>& type
   }
 
   return true;
+}
+
+// [uav-fc-imu] PointCloud2 from kumarwzx/livox_ros_driver2 (xfer_format 0):
+//   x, y, z (float32), intensity (float32), tag (uint8), line (uint8), offset_time (uint32, ns after header.stamp)
+// packed, 22 bytes per point. Same information as CustomMsg, so the processing mirrors avia_handler
+// (tag filter, point_filter_num, blind, real per-point times for motion compensation).
+// Fields are looked up by name; "reflectivity" is accepted for intensity.
+void Preprocess::livox_pc2_handler(const sensor_msgs::msg::PointCloud2::UniquePtr &msg)
+{
+  pl_surf.clear();
+  pl_corn.clear();
+  pl_full.clear();
+
+  int ox = -1, oy = -1, oz = -1, oi = -1, otag = -1, oline = -1, ot = -1;
+  for (const auto &f : msg->fields)
+  {
+    using sensor_msgs::msg::PointField;
+    if (f.name == "x" && f.datatype == PointField::FLOAT32) ox = f.offset;
+    else if (f.name == "y" && f.datatype == PointField::FLOAT32) oy = f.offset;
+    else if (f.name == "z" && f.datatype == PointField::FLOAT32) oz = f.offset;
+    else if ((f.name == "intensity" || f.name == "reflectivity") && f.datatype == PointField::FLOAT32) oi = f.offset;
+    else if (f.name == "tag" && f.datatype == PointField::UINT8) otag = f.offset;
+    else if (f.name == "line" && f.datatype == PointField::UINT8) oline = f.offset;
+    else if (f.name == "offset_time" && f.datatype == PointField::UINT32) ot = f.offset;
+  }
+  if (ox < 0 || oy < 0 || oz < 0 || ot < 0)
+  {
+    static bool warned = false;
+    if (!warned)
+    {
+      warned = true;
+      std::cerr << "ERROR: lidar_type 5 needs PointCloud2 fields x, y, z (float32) and offset_time (uint32 ns); "
+                   "this cloud does not have them (is the driver the kumarwzx/livox_ros_driver2 fork with xfer_format 0?)"
+                << std::endl;
+    }
+    return;
+  }
+
+  const size_t step = msg->point_step;
+  const size_t n = step > 0 ? std::min<size_t>(static_cast<size_t>(msg->width) * msg->height, msg->data.size() / step) : 0;
+  pl_surf.reserve(n / std::max(1, point_filter_num) + 1);
+  const uint8_t *data = msg->data.data();
+  const double blind2 = blind * blind;
+  uint valid_num = 0;
+  float px = 0, py = 0, pz = 0;  // previous point, to drop exact duplicates like avia_handler
+  bool have_prev = false;
+  for (size_t i = 0; i < n; ++i)
+  {
+    const uint8_t *p = data + i * step;
+    if (otag >= 0)
+    {
+      const uint8_t tag = p[otag];
+      if (!((tag & 0x30) == 0x10 || (tag & 0x30) == 0x00)) continue;
+    }
+    if (oline >= 0 && p[oline] >= N_SCANS) continue;
+    float x, y, z;  // the struct is packed: fields are not aligned, so copy them out
+    std::memcpy(&x, p + ox, 4);
+    std::memcpy(&y, p + oy, 4);
+    std::memcpy(&z, p + oz, 4);
+    if (!std::isfinite(x) || !std::isfinite(y) || !std::isfinite(z)) continue;
+    const bool duplicate = have_prev && std::abs(x - px) <= 1e-7 && std::abs(y - py) <= 1e-7 && std::abs(z - pz) <= 1e-7;
+    px = x; py = y; pz = z; have_prev = true;
+    valid_num++;
+    if (valid_num % point_filter_num != 0) continue;
+    if (duplicate || x * x + y * y + z * z <= blind2) continue;
+
+    PointType pt;
+    pt.x = x; pt.y = y; pt.z = z;
+    pt.normal_x = 0; pt.normal_y = 0; pt.normal_z = 0;
+    float inten = 0;
+    if (oi >= 0) std::memcpy(&inten, p + oi, 4);
+    pt.intensity = inten;
+    uint32_t t_ns;
+    std::memcpy(&t_ns, p + ot, 4);
+    pt.curvature = t_ns / float(1000000);  // ms after header.stamp
+    pl_surf.push_back(pt);
+  }
 }

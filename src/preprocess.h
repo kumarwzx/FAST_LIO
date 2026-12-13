@@ -16,7 +16,8 @@ enum LID_TYPE
   AVIA = 1,
   VELO16,
   OUST64,
-  MID360
+  MID360,
+  LIVOX_PC2  // 5: [uav-fc-imu] livox_ros_driver2 PointCloud2 with per-point offset_time (uint32 ns)
 };  //{1, 2, 3}
 enum TIME_UNIT
 {
@@ -143,6 +144,7 @@ class Preprocess
   void process(const livox_ros_driver2::msg::CustomMsg::UniquePtr &msg, PointCloudXYZI::Ptr &pcl_out);
   void process(const sensor_msgs::msg::PointCloud2::UniquePtr &msg, PointCloudXYZI::Ptr &pcl_out);
   void set(bool feat_en, int lid_type, double bld, int pfilt_num);
+  void livox_pc2_handler(const sensor_msgs::msg::PointCloud2::UniquePtr &msg);
 
   // sensor_msgs::PointCloud2::ConstPtr pointcloud;
   PointCloudXYZI pl_full, pl_corn, pl_surf;

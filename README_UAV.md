@@ -17,10 +17,12 @@
 | 4 | 位姿协方差修正：发布**前**填写，且按 ROS 顺序（x y z rx ry rz） | — | 官方在 publish 之后才填（发出去的是上一帧的协方差），并且把位置块和姿态块对调了。 |
 | 5 | IMU 订阅队列 10 → 2000 | `common.imu_queue_depth` (2000) | 处理扫描和接收 IMU 在同一个线程。200 Hz 下某帧处理超过 50 ms，队列深度 10 就会丢 IMU 样本，积分出现空洞。 |
 | 6 | C++14 → C++17 | — | Humble 的 rclcpp 以及新版 PCL（≥1.13）都要求 C++17；Jetson 上 apt 装的 PCL 1.12 同样兼容。 |
+| 8 | **支持驱动的 PointCloud2 格式**：新增 `lidar_type: 5`，读取 `x y z intensity tag line offset_time`（`offset_time` 为 uint32，单位 ns，相对 `header.stamp`） | `preprocess.lidar_type` (配置里已设为 5) | [`kumarwzx/livox_ros_driver2`](https://github.com/kumarwzx/livox_ros_driver2) 默认 `xfer_format = 0`，发的是这种 PointCloud2（在 Jetson 上比 CustomMsg 省约 38 ms/帧的序列化时间）。官方的 `lidar_type: 1` 只订阅 CustomMsg，收不到数据；官方的 `lidar_type: 4` 不读逐点时间，而是按旋转式雷达从方位角估算，对 Mid-360 的非重复扫描是错的。新处理函数和 CustomMsg 的处理逻辑一致（tag 过滤、`point_filter_num`、`blind`、真实逐点时间）。 |
 | 7 | 新配置 `config/mid360_fc_imu.yaml` | — | `imu_topic: /fc_imu`，`time_sync_en: false`，`time_offset_lidar_to_imu: 0.0`，以及上面这些新参数。 |
 
 ## 上机前必须做
 
+0. **雷达驱动格式要和 `lidar_type` 对应**：驱动 `xfer_format = 0`（PointCloud2，你的 fork 的默认值）对应 `lidar_type: 5`；`xfer_format = 1`（CustomMsg）对应 `lidar_type: 1`。配错时 FAST-LIO 不报错，只是一直收不到点云。
 1. **外参**：把你现在用的配置里的 `extrinsic_T` / `extrinsic_R`（雷达在飞控 IMU 系下的位姿，FLU）复制到 `config/mid360_fc_imu.yaml`。模板里是单位阵占位，**不能直接用**（雷达朝机头倾斜，R 不是单位阵）。外参标好以后，把 `extrinsic_est_en` 设为 false。
 2. **时间**：`time_sync_en` 保持 false，`time_offset_lidar_to_imu` 保持 0。`/fc_imu` 和雷达已经在同一个时钟上了，任何非零偏移都会被减到每一个 IMU 时间戳上。
 3. **静止初始化**：启动 FAST-LIO 时让飞机静止放置、电机不转，等日志打印 `IMU init over 200 samples ... start tilt X deg` 之后再解锁。
@@ -38,7 +40,7 @@
 
 ## 仿真验证（`test/uav_sim/`）
 
-`sim_lio.py` 在一个带障碍物的房间里，用射线投射生成 Mid-360 风格的 CustomMsg 扫描（10 Hz，逐点时间偏移，含运动畸变），同时生成 200 Hz 的 `/fc_imu`（含重力、噪声、陀螺零偏，以及 0.065 m/s² 的水平加速度计零偏）。飞机在 roll 8° / pitch 5° 的斜面上静止 4 s，之后平移 4 m×2 m、爬升 0.6 m，同时偏航 40°。`eval.py` 把录到的 `/Odometry` 与真值比较。
+`sim_lio.py` 在一个带障碍物的房间里，用射线投射生成 Mid-360 风格的扫描（默认是驱动的 PointCloud2 格式，`LIDAR_FMT=custom` 时为 CustomMsg）（10 Hz，逐点时间偏移，含运动畸变），同时生成 200 Hz 的 `/fc_imu`（含重力、噪声、陀螺零偏，以及 0.065 m/s² 的水平加速度计零偏）。飞机在 roll 8° / pitch 5° 的斜面上静止 4 s，之后平移 4 m×2 m、爬升 0.6 m，同时偏航 40°。`eval.py` 把录到的 `/Odometry` 与真值比较。
 
 | 指标（gravity_align on） | 结果 |
 |---|---|

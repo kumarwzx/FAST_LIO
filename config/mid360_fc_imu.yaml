@@ -21,7 +21,9 @@
             imu_queue_depth: 2000           # [uav-fc-imu] no IMU drops while a scan is being processed
 
         preprocess:
-            lidar_type: 1                # 1 for Livox serials LiDAR
+            # 5: PointCloud2 from kumarwzx/livox_ros_driver2 (xfer_format 0: x y z intensity tag line
+            #    offset_time) -- the default of that fork. 1: livox CustomMsg (xfer_format 1).
+            lidar_type: 5
             scan_line:  4
             blind: 0.5
             timestamp_unit: 3
