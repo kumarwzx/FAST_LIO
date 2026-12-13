@@ -46,6 +46,11 @@ class ImuProcess
   void set_acc_cov(const V3D &scaler);
   void set_gyr_bias_cov(const V3D &b_g);
   void set_acc_bias_cov(const V3D &b_a);
+  // [uav-fc-imu] initialisation options
+  void set_gravity_align(bool en) { gravity_align_ = en; }
+  void set_init_count(int n) { init_count_ = n > 1 ? n : 1; }
+  // [uav-fc-imu] latest bias-corrected angular rate (IMU/body frame), for the odometry twist
+  const V3D &last_angvel() const { return angvel_last; }
   Eigen::Matrix<double, 12, 12> Q;
   void Process(const MeasureGroup &meas,  esekfom::esekf<state_ikfom, 12, input_ikfom> &kf_state, PointCloudXYZI::Ptr pcl_un_);
 
@@ -70,6 +75,8 @@ class ImuProcess
   vector<M3D>    v_rot_pcl_;
   M3D Lidar_R_wrt_IMU;
   V3D Lidar_T_wrt_IMU;
+  bool gravity_align_ = true;      // [uav-fc-imu] start in a gravity-aligned world frame
+  int  init_count_ = MAX_INI_COUNT; // [uav-fc-imu] IMU samples averaged at start-up
   V3D mean_acc;
   V3D mean_gyr;
   V3D angvel_last;
@@ -190,7 +197,22 @@ void ImuProcess::IMU_init(const MeasureGroup &meas, esekfom::esekf<state_ikfom, 
     N ++;
   }
   state_ikfom init_state = kf_state.get_x();
-  init_state.grav = S2(- mean_acc / mean_acc.norm() * G_m_s2);
+  if (gravity_align_)
+  {
+    // [uav-fc-imu] Gravity-aligned world frame: rotate the initial attitude so that the
+    // measured static specific force ("up" in the body frame) maps to world +z, and put
+    // gravity along world -z. Yaw stays at its initial value (minimal rotation).
+    // The gravity state must be the WORLD-frame vector (0,0,-g): keeping the body-frame
+    // vector here would make R*a + g != 0 at rest whenever the start is not level.
+    const V3D up_b = mean_acc.normalized();
+    const Eigen::Quaterniond q_wb = Eigen::Quaterniond::FromTwoVectors(up_b, V3D(0, 0, 1));
+    init_state.rot = q_wb;
+    init_state.grav = S2(V3D(0, 0, -G_m_s2));
+  }
+  else
+  {
+    init_state.grav = S2(- mean_acc / mean_acc.norm() * G_m_s2);  // original: world = first IMU frame
+  }
   
   //state_inout.rot = Eye3d; // Exp(mean_acc.cross(V3D(0, 0, -1 / scale_gravity)));
   init_state.bg  = mean_gyr;
@@ -354,8 +376,17 @@ void ImuProcess::Process(const MeasureGroup &meas,  esekfom::esekf<state_ikfom, 
     last_imu_   = meas.imu.back();
 
     state_ikfom imu_state = kf_state.get_x();
-    if (init_iter_num > MAX_INI_COUNT)
+    if (init_iter_num > init_count_)
     {
+      // [uav-fc-imu] start-up diagnostics: the vehicle must be static (motors off)
+      const V3D acc_std = cov_acc.cwiseSqrt();
+      const double tilt_deg = std::acos(std::max(-1.0, std::min(1.0, mean_acc.normalized().z()))) * 180.0 / M_PI;
+      std::cout << "IMU init over " << init_iter_num - 1 << " samples: |acc| " << mean_acc.norm()
+                << ", acc std [" << acc_std.transpose() << "], gyro bias [" << mean_gyr.transpose()
+                << "], start tilt " << tilt_deg << " deg" << (gravity_align_ ? " (world frame gravity-aligned)" : "") << std::endl;
+      if (acc_std.maxCoeff() > 0.2 || mean_gyr.norm() > 0.1)
+        std::cerr << "WARNING: IMU was not static during initialisation (acc std > 0.2 m/s^2 or |gyro| > 0.1 rad/s): "
+                     "restart FAST-LIO with the vehicle still and motors off" << std::endl;
       cov_acc *= pow(G_m_s2 / mean_acc.norm(), 2);
       imu_need_init_ = false;
 
