@@ -6,7 +6,7 @@
         point_filter_num: 3
         max_iteration: 3
         filter_size_surf: 0.5
-        filter_size_map: 0.5
+        filter_size_map: 0.2   # 0.5 made the static pose creep ~7 cm after start (2026-12-29, bag replay)
         cube_side_length: 1000.0
         runtime_pos_log_enable: false
         map_file_path: "./test.pcd"
@@ -39,11 +39,13 @@
             # TODO: copy extrinsic_T / extrinsic_R from the config you fly with today
             # (LiDAR pose in the FC IMU frame, FLU; the Mid-360 is tilted towards the nose, so
             # extrinsic_R is NOT identity). Once they are calibrated, set extrinsic_est_en: false.
-            extrinsic_est_en:  true
-            extrinsic_T: [ 0.0, 0.0, 0.0 ]
-            extrinsic_R: [ 1., 0., 0.,
-                           0., 1., 0.,
-                           0., 0., 1.]
+            extrinsic_est_en:  false
+            extrinsic_T: [ 0.025, 0.010, 0.128 ]   # measured 2026-12-29, tools/cloud_imu_lag/lever_arm.py
+            # extrinsic_R measured 2026-12-29 from LiDAR scan matching vs /fc_imu gyro (tools/cloud_imu_lag):
+            # rpy = (0.3, 20.1, -0.5) deg.
+            extrinsic_R: [ 0.93919,  0.01045,  0.34325,
+                          -0.00835,  0.99994, -0.00759,
+                          -0.34330,  0.00426,  0.93921]
 
         publish:
             path_en: true
