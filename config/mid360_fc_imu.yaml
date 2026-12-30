@@ -18,6 +18,7 @@
             time_offset_lidar_to_imu: 0.0   # MUST stay 0.0 (it is subtracted from every IMU stamp)
             gravity_align: true             # [uav-fc-imu] world z = up, gravity (0,0,-g), whatever the start tilt
             imu_init_count: 200             # [uav-fc-imu] 1 s of static IMU at 200 Hz (upstream: 10 samples)
+            imu_init_static: true           # [uav-fc-imu] do not start while the vehicle moves: wait until it is still
             imu_queue_depth: 2000           # [uav-fc-imu] no IMU drops while a scan is being processed
 
         preprocess:

@@ -142,6 +142,7 @@ bool odom_velocity_en = true;          // fill twist: linear = velocity, angular
 bool odom_velocity_world = true;       // linear velocity in camera_init (world) frame; false = body frame
 bool gravity_align_en = true;
 int  imu_init_count = 200;
+bool imu_init_static = true;
 int  imu_queue_depth = 2000;
 geometry_msgs::msg::Quaternion geoQuat;
 geometry_msgs::msg::PoseStamped msg_body_pose;
@@ -828,6 +829,7 @@ public:
         this->declare_parameter<string>("common.imu_topic", "/livox/imu");
         this->declare_parameter<bool>("common.gravity_align", true);
         this->declare_parameter<int>("common.imu_init_count", 200);
+        this->declare_parameter<bool>("common.imu_init_static", true);
         this->declare_parameter<int>("common.imu_queue_depth", 2000);
         this->declare_parameter<bool>("publish.odom_velocity_en", true);
         this->declare_parameter<string>("publish.odom_velocity_frame", "world");
@@ -865,6 +867,7 @@ public:
         this->get_parameter_or<bool>("publish.scan_bodyframe_pub_en", scan_body_pub_en, true);
         this->get_parameter_or<bool>("common.gravity_align", gravity_align_en, true);
         this->get_parameter_or<int>("common.imu_init_count", imu_init_count, 200);
+        this->get_parameter_or<bool>("common.imu_init_static", imu_init_static, true);
         this->get_parameter_or<int>("common.imu_queue_depth", imu_queue_depth, 2000);
         this->get_parameter_or<bool>("publish.odom_velocity_en", odom_velocity_en, true);
         {
@@ -933,6 +936,7 @@ public:
         p_imu->set_acc_bias_cov(V3D(b_acc_cov, b_acc_cov, b_acc_cov));
         p_imu->set_gravity_align(gravity_align_en);
         p_imu->set_init_count(imu_init_count);
+        p_imu->set_init_static(imu_init_static);
         RCLCPP_INFO(this->get_logger(), "[uav-fc-imu] gravity_align %s, imu_init_count %d, imu_queue_depth %d, "
                     "odom velocity %s (%s frame), time_sync_en %s, time_offset_lidar_to_imu %.4f",
                     gravity_align_en ? "on" : "off", imu_init_count, imu_queue_depth, odom_velocity_en ? "on" : "off",

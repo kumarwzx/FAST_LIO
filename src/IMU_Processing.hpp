@@ -49,6 +49,7 @@ class ImuProcess
   // [uav-fc-imu] initialisation options
   void set_gravity_align(bool en) { gravity_align_ = en; }
   void set_init_count(int n) { init_count_ = n > 1 ? n : 1; }
+  void set_init_static(bool on) { init_static_ = on; }
   // [uav-fc-imu] latest bias-corrected angular rate (IMU/body frame), for the odometry twist
   const V3D &last_angvel() const { return angvel_last; }
   Eigen::Matrix<double, 12, 12> Q;
@@ -77,6 +78,11 @@ class ImuProcess
   V3D Lidar_T_wrt_IMU;
   bool gravity_align_ = true;      // [uav-fc-imu] start in a gravity-aligned world frame
   int  init_count_ = MAX_INI_COUNT; // [uav-fc-imu] IMU samples averaged at start-up
+  // [uav-fc-imu] start-up only while static: averages over a tenth of the window, which removes vibration, must agree
+  bool static_moved(const V3D &acc, const V3D &gyr);
+  bool init_static_ = true;
+  int  block_n_ = 0, blocks_ = 0, init_restarts_ = 0;
+  V3D  block_acc_ = Zero3d, block_gyr_ = Zero3d, acc_min_, acc_max_, gyr_min_, gyr_max_;
   V3D mean_acc;
   V3D mean_gyr;
   V3D angvel_last;
@@ -160,6 +166,27 @@ void ImuProcess::set_acc_bias_cov(const V3D &b_a)
   cov_bias_acc = b_a;
 }
 
+bool ImuProcess::static_moved(const V3D &acc, const V3D &gyr)
+{
+  // Measured with the flight controller IMU: on the ground up to 0.07 m/s^2 and 0.034 rad/s between the averages
+  // (raw std 0.2 m/s^2), carried by hand at least 0.44 m/s^2 and 0.2 rad/s.
+  constexpr double kAcc = 0.25, kGyr = 0.08, kTurn = 0.1;  // [m/s^2], [rad/s], [rad/s]
+  block_acc_ += acc;
+  block_gyr_ += gyr;
+  if (++block_n_ < std::max(5, init_count_ / 10)) return false;
+  const V3D a = block_acc_ / block_n_, g = block_gyr_ / block_n_;
+  block_acc_ = block_gyr_ = Zero3d;
+  block_n_ = 0;
+  if (blocks_++ == 0)
+  {
+    acc_min_ = acc_max_ = a;
+    gyr_min_ = gyr_max_ = g;
+  }
+  acc_min_ = acc_min_.cwiseMin(a); acc_max_ = acc_max_.cwiseMax(a);
+  gyr_min_ = gyr_min_.cwiseMin(g); gyr_max_ = gyr_max_.cwiseMax(g);
+  return !((acc_max_ - acc_min_).maxCoeff() < kAcc && (gyr_max_ - gyr_min_).maxCoeff() < kGyr && g.norm() < kTurn);
+}
+
 void ImuProcess::IMU_init(const MeasureGroup &meas, esekfom::esekf<state_ikfom, 12, input_ikfom> &kf_state, int &N)
 {
   /** 1. initializing the gravity, gyro bias, acc and gyro covariance
@@ -177,7 +204,11 @@ void ImuProcess::IMU_init(const MeasureGroup &meas, esekfom::esekf<state_ikfom, 
     mean_acc << imu_acc.x, imu_acc.y, imu_acc.z;
     mean_gyr << gyr_acc.x, gyr_acc.y, gyr_acc.z;
     first_lidar_time = meas.lidar_beg_time;
+    block_n_ = blocks_ = 0;
+    block_acc_ = block_gyr_ = Zero3d;
   }
+
+  bool moved = false;
 
   for (const auto &imu : meas.imu)
   {
@@ -193,8 +224,18 @@ void ImuProcess::IMU_init(const MeasureGroup &meas, esekfom::esekf<state_ikfom, 
     cov_gyr = cov_gyr * (N - 1.0) / N + (cur_gyr - mean_gyr).cwiseProduct(cur_gyr - mean_gyr) * (N - 1.0) / (N * N);
 
     // cout<<"acc norm: "<<cur_acc.norm()<<" "<<mean_acc.norm()<<endl;
+    moved = (init_static_ && static_moved(cur_acc, cur_gyr)) || moved;
 
     N ++;
+  }
+  if (moved)
+  {
+    b_first_frame_ = true;  // start again with the next scan
+    if (init_restarts_++ % 10 == 0)
+      std::cerr << "IMU init: the vehicle is moving, waiting until it is still for " << init_count_ << " samples" << std::endl;
+    N = 1;
+    last_imu_ = meas.imu.back();
+    return;
   }
   state_ikfom init_state = kf_state.get_x();
   if (gravity_align_)
@@ -384,8 +425,8 @@ void ImuProcess::Process(const MeasureGroup &meas,  esekfom::esekf<state_ikfom, 
       std::cout << "IMU init over " << init_iter_num - 1 << " samples: |acc| " << mean_acc.norm()
                 << ", acc std [" << acc_std.transpose() << "], gyro bias [" << mean_gyr.transpose()
                 << "], start tilt " << tilt_deg << " deg" << (gravity_align_ ? " (world frame gravity-aligned)" : "") << std::endl;
-      if (acc_std.maxCoeff() > 0.2 || mean_gyr.norm() > 0.1)
-        std::cerr << "WARNING: IMU was not static during initialisation (acc std > 0.2 m/s^2 or |gyro| > 0.1 rad/s): "
+      if (!init_static_ && (acc_std.maxCoeff() > 0.3 || mean_gyr.norm() > 0.1))
+        std::cerr << "WARNING: IMU was not static during initialisation (acc std > 0.3 m/s^2 or |gyro| > 0.1 rad/s): "
                      "restart FAST-LIO with the vehicle still and motors off" << std::endl;
       cov_acc *= pow(G_m_s2 / mean_acc.norm(), 2);
       imu_need_init_ = false;
